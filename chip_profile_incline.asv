@@ -1,0 +1,76 @@
+function [Ftc_mat,Ffc_mat,Frc_mat]=cal_chip_profie_incline(XW_aft,XW_bef,gear,cutter)
+%% this file is used to project the ucg on the tool surface
+% gain the chip shape from generating.m
+
+
+% remesh ucg
+% remove nan
+XW_aft(isinf(XW_aft) | isnan(XW_aft)) = [];
+gear.aY(isinf(gear.aY) | isnan(gear.aY)) = [];
+gear.aZ(isinf(gear.aZ) | isnan(gear.aZ)) = [];
+XW_bef(isinf(XW_bef) | isnan(XW_bef)) = [];
+gear.cY(isinf(gear.cY) | isnan(gear.cY)) = [];
+gear.cZ(isinf(gear.cZ) | isnan(gear.cZ)) = [];
+
+% 定位参与切削的edge
+% reverse for check
+[cutter.X,cutter.Y,cutter.Z]=mroty(cutter.X,cutter.Y,cutter.Z,-1*rad2deg(machineset.machinerootangle));
+[XW_aft,gear.aY,gear.aZ]=mroty(XW_aft,gear.aY,gear.aZ,-1*rad2deg(machineset.machinerootangle));
+% [XW_bef,gear.cY,gear.cZ]=mroty(XW_bef,gear.cY,gear.cZ,-1*rad2deg(machineset.machinerootangle));
+
+% interplation method
+Xic=griddata(reshape(gear.aY,[],1),reshape(gear.aZ,[],1),reshape(XW_aft,[],1),...
+            cutter.Y,cutter.Z);
+
+% reverse back
+[cutter.X,cutter.Y,cutter.Z]=mroty(cutter.X,cutter.Y,cutter.Z,rad2deg(machineset.machinerootangle));
+[XW_aft,gear.aY,gear.aZ]=mroty(XW_aft,gear.aY,gear.aZ,rad2deg(machineset.machinerootangle));
+
+        
+% remain the edge has non-nan value
+intersectindex=~all(isnan(Xic),2);
+edge.intersect=cat(3,cutter.X(intersectindex,:),cutter.Y(intersectindex,:),cutter.Z(intersectindex,:));% concatenate
+edge.normal=edge.normal(intersectindex,:,:);
+
+
+% generate mesh by ball-pivot method
+pcCloudaft=pointCloud([XW_aft',gear.aY',gear.aZ']);
+pcCloudbef=pointCloud([XW_bef',gear.cY',gear.cZ']);
+[mesha,~]=pc2surfacemesh(pcCloudaft,'ball-pivot');
+[meshb,~]=pc2surfacemesh(pcCloudbef,'ball-pivot');
+% % plot, mesh contains vertices and faces
+% surfaceMeshShow(mesh)
+
+Ftc_mat=[];
+Ffc_mat=[];
+Frc_mat=[];
+
+% plot
+figure
+hold on
+% use intersect function
+for i=1:size(edge.normal,1) % edge num
+    % cutter plane, defined by normv and p0
+    normv=squeeze(edge.normal(i,1,:));% squeeze(), reduce dimension
+    p0=squeeze(edge.intersect(i,1,:));
+    % intersect line on flank
+    segmentsa=intersectPlaneMesh(normv,p0,mesha.Vertices,mesha.Faces);
+    segmentsb=intersectPlaneMesh(normv,p0,meshb.Vertices,meshb.Faces);
+    %% B type of cutting forces, focus on cutting force, Habibi,et.al
+    % Ft, cutting force
+    [Ftc,Ffc,Frc]=cal_force(segmentsa,segmentsb);
+    Ftc_mat=[Ftc_mat;Ftc];
+    Ffc_mat=[Ffc_mat;Ffc];
+    Frc_mat=[Frc_mat;Frc];
+
+%     plot3(segmentsa(:,1),segmentsa(:,2),segmentsa(:,3),'ro')
+%     plot3(segmentsb(:,1),segmentsb(:,2),segmentsb(:,3),'bo')
+%     plot3(edge.intersect(i,:,1),edge.intersect(i,:,2),edge.intersect(i,:,3),'k-')    
+end
+plot3(XW_aft',gear.aY',gear.aZ','g.')
+hold off
+axis equal
+
+end
+
+% close all

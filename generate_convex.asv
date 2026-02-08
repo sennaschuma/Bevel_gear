@@ -1,0 +1,520 @@
+% load '05000-05002-plunge-double-edge-combined-fine.mat'
+
+
+%
+% surf(cutter.X,cutter.Y,cutter.Z);
+% axis equal
+%% generate convex ucg
+
+% import rolling condition, roll direction from heel to toe
+cradle.rotation=[0 deg2rad(36)];
+
+% total time per teeth
+simu.time = (cradle.rotation(2)-cradle.rotation(1))/(-work.rotatespeed);% s
+
+% resolution of roll, period of a blade in one rotation
+work.degconvex=work.rotatespeed*simu.timeres/10;% one move within 0.1s
+
+% % roll ratio
+% c1=0.6750000;
+% c2=-0.05814;
+% c3=0.000598;
+% c4=-0.0997;
+% c5=0.000023;
+% c6=-0.0168;
+% 
+% cradle.C=[c1 c2 c3 c4 c5 c6];
+cradle.C=[0.6453388, -0.0556658, -1.519e-04, -0.0021085, 9.76e-05, 6.945e-04];
+cradle.sixcof=factorial([1 2 3 4 5 6]);
+
+cradle.gearangle=0;
+cradle.gearcutterrela=[];%rad
+cradle.cutterangleix=0;
+chip_x=[];
+
+for angi=cradle.rotation(1):work.degconvex:cradle.rotation(2)% vectors increasing by 0.01 deg
+    gearanglei=cradle.gearangle+angi;
+    cradle.cutteranglei=cradle.cutterangleix+cradle.C./cradle.sixcof*[gearanglei gearanglei^2 gearanglei^3 gearanglei^4 gearanglei^5 gearanglei^6]';
+    cradle.gearcutterrela=[cradle.gearcutterrela;gearanglei,cradle.cutteranglei];
+end
+
+
+% parameters out of generating loop
+% initial force
+F.tcinall=[];F.tcoutall=[];F.fcoutall=[];F.rcoutall=[];
+F.fcinall=[];
+F.rcinall=[];
+% initial ucg
+% initial contact area
+dA.intotal=[];
+dA.outtotal=[];
+
+% plot
+n = length(cradle.gearcutterrela); % 6 个点
+hue_values = linspace(0, 1, n); % 绿色 (1/3) -> 紫色 (5/6) 在 HSV 颜色空间
+colors = hsv2rgb([hue_values(:), ones(n,1), ones(n,1)]); % 转换到 RGB
+
+% % video record
+% FileDir = fullfile(pwd,'cutting_chip','ucg_convex');
+% videoname=sprintf('%s',FileDir);
+% v=VideoWriter(videoname,'Motion JPEG AVI');
+% v.FrameRate = 5;
+% open(v);
+%% begain to rolling
+theta0=0;
+% for iroll=2:length(cradle.gearcutterrela)
+iroll=2
+    % rolling
+    [gear.X,gear.Y,gear.Z]=mrotz(gear.X,gear.Y,gear.Z,rad2deg(cradle.gearcutterrela(iroll,1)));
+    % edge at (i-1)th position
+    [n,m]=size(cutter.X);
+    % eccentric error
+    thetaduringpass=cutterq.rotatespeed*simu.timeres/10*1+theta0;
+    e0=5e-3;
+    rt=[e0*cos(thetaduringpass);e0*sin(thetaduringpass);0;1];
+
+    % cutter plane to cartesian
+    Tc = [rotatePlane(cradle.vector,[0,0,1]),   zeros(3,1);
+      zeros(1,3),      1      ];
+    rt=Tc*rt;
+    Tec=[1,0,0,rt(1);0,1,0,rt(2);0,0,1,0;0,0,0,1];
+    cutterXYZ=[reshape(cutter.X,[],1),reshape(cutter.Y,[],1),reshape(cutter.Z,[],1),ones(n*m,1)]';
+    cutterXYZ=Tec*cutterXYZ;
+    cutter.X=reshape(cutterXYZ(1,:),n,m);
+    cutter.Y=reshape(cutterXYZ(2,:),n,m);
+    cutter.Z=reshape(cutterXYZ(3,:),n,m);
+    % edge size n*3m;
+    edge_ori=[reshape(cutter.X,[],1),reshape(cutter.Y,[],1),reshape(cutter.Z,[],1)];
+    [cutter.X,cutter.Y,cutter.Z]=mrotvector2(cutter.X,cutter.Y,cutter.Z,cradle.centerpoint,rad2deg(cradle.gearcutterrela(iroll,2)), ...
+                                            cradle.vector);
+
+
+    [cutter_center(1),cutter_center(2),cutter_center(3)]=mrotvector2(cutter_center(1),cutter_center(2),cutter_center(3),cradle.centerpoint,...
+            rad2deg(cradle.gearcutterrela(iroll,2)),cradle.vector); 
+
+
+    
+
+    % interect process, in or out
+    % revser for check
+    [cutter.X,cutter.Y,cutter.Z]=mroty(cutter.X,cutter.Y,cutter.Z,-1*rad2deg(machineset.machinerootangle));
+    [gear.X,gear.Y,gear.Z]=mroty(gear.X,gear.Y,gear.Z,-1*rad2deg(machineset.machinerootangle));
+    
+    % check from the x axis, smaller x replaced
+    Xiin=griddata(reshape(cutter.Y(:,1:end/2),[],1),reshape(cutter.Z(:,1:end/2),[],1),reshape(cutter.X(:,1:end/2),[],1),...
+                gear.Y,gear.Z);
+    % Xiout=griddata(reshape(cutter.Y(:,end/2+1:end),[],1),reshape(cutter.Z(:,end/2+1:end),[],1),reshape(cutter.X(:,end/2+1:end),[],1),...
+    %         gear.Y,gear.Z);
+    Xi=griddata(reshape(cutter.Y,[],1),reshape(cutter.Z,[],1),reshape(cutter.X,[],1),...
+        gear.Y,gear.Z);
+
+    index=find(gear.X>Xi);
+    indexin=find(gear.X>Xiin); 
+    indexout=setdiff(index,indexin);% the left part in index except indexin
+
+
+    gear.NewX=gear.X;
+    % gear.NewXin=gear.X;gear.NewXout=gear.X;
+    gear.NewX(index)=Xi(index);
+    % gear.NewXin(indexin)=Xiin(indexin);
+    % gear.NewXout(indexout)=Xiout(indexout);
+
+    %% Draw chip 
+    XW_bef=gear.X;XW_aft=gear.NewX;
+    % XW_aftin=gear.NewXin;XW_aftout=gear.NewXout;
+    nochip_index.x=find(abs(XW_bef-XW_aft)<5*10^(-4)); %% non UCG area
+    XW_aft(nochip_index.x) = nan;
+    XW_bef(nochip_index.x) = nan; 
+    
+    DX=abs(XW_bef-XW_aft);% the difference between ith roll and (i-1)th roll
+
+
+    gear.X=gear.NewX;
+    gear.aY=gear.Y;gear.bY=gear.Y;gear.cY=gear.Y;
+    gear.aZ=gear.Z;gear.bZ=gear.Z;gear.cZ=gear.Z;
+
+    % revser back
+    [cutter.X,cutter.Y,cutter.Z]=mroty(cutter.X,cutter.Y,cutter.Z,rad2deg(machineset.machinerootangle));
+    [gear.X,gear.Y,gear.Z]=mroty(gear.X,gear.Y,gear.Z,rad2deg(machineset.machinerootangle));
+    [XW_aft,gear.aY,gear.aZ]=mroty(XW_aft,gear.aY,gear.aZ,rad2deg(machineset.machinerootangle));
+    [XW_bef,gear.cY,gear.cZ]=mroty(XW_bef,gear.cY,gear.cZ,rad2deg(machineset.machinerootangle));
+    % [DX,gear.bY,gear.bZ]=mroty(DX,gear.bY,gear.bZ,rad2deg(machineset.machinerootangle));
+    gear.Z(gear.Z<gearzmin)=NaN;
+    
+%%  draw fix the cut position 
+     % reverse gear back  
+     [gear.X,gear.Y,gear.Z]=mrotz(gear.X,gear.Y,gear.Z,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_aft,gear.aY,gear.aZ]=mrotz(XW_aft,gear.aY,gear.aZ,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_bef,gear.cY,gear.cZ]=mrotz(XW_bef,gear.cY,gear.cZ,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     % [DX,gear.bY,gear.bZ]=mrotz(DX,gear.bY,gear.bZ,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [cutter.X,cutter.Y,cutter.Z]=mrotz(cutter.X,cutter.Y,cutter.Z,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [cutter_center(1),cutter_center(2),cutter_center(3)]=mrotz(cutter_center(1),...
+         cutter_center(2),cutter_center(3),-rad2deg(cradle.gearcutterrela(iroll,1)));  
+
+     % edge at ith position
+    edge_move=[reshape(cutter.X,[],1),reshape(cutter.Y,[],1),reshape(cutter.Z,[],1)];
+     %% cutting direction, try to calculate the instaneous rake
+     % roll direction
+     roll.displacement=edge_move-edge_ori;
+     roll.dir=normr(roll.displacement);
+     % roll speed
+     roll.velocity=roll.displacement/0.1;% mm/s
+     % function to define tangent vector to cutter periphery, edge.diameter
+     [edge.inivelocitydir,edge.diameter]=tangent_periphery(edge_move,cutter_center,cutter_axis_vector);% pointsnum*3
+     edge.realvelocitydir=normr(edge.inivelocitydir*cutterq.rotatespeed+roll.dir.*roll.velocity);
+     % cutting direction(vector) in global coordinate
+     edge.realvelocitydirg=reshape(edge.realvelocitydir,n,m,3);
+     % cutting edge, ~(u,v), v is the edge
+     edge.move3=reshape(edge_move,n,m,3);
+     % normal vector of the edge, ~(u,v)
+     edge.normal=zeros(n,m,3);    
+     for ix=1:n
+         % inner blade
+         vin1=squeeze(edge.move3(ix,round(m/2),:)-edge.move3(ix,1,:));
+         vin2=squeeze(edge.move3(ix,round(m/4),:)-edge.move3(ix,1,:));
+         edgeinn=normr(cross(vin1/norm(vin1),vin2/norm(vin2))')';
+         edge.normal(ix,1:m/2,:)=repmat(reshape(edgeinn,[1,1,3]),[1,m/2,1]);
+         % out blade
+         vout1=squeeze(edge.move3(ix,end,:)-edge.move3(ix,round(m/2),:));
+         vout2=squeeze(edge.move3(ix,round(3*m/4),:)-edge.move3(ix,round(m/2),:));
+         edgeoutn=normr(cross(vout1/norm(vout1),vout2/norm(vout2))')';
+         edge.normal(ix,m/2+1:end,:)=repmat(reshape(edgeoutn,[1,1,3]),[1,m/2,1]);
+     end
+      % tangent vector
+     edge.tangent=zeros(size(edge.move3));
+     edge_diff=edge.move3(:,2:end,:)-edge.move3(:,1:end-1,:);
+     edge.tangent(:,1:end-1,:)=edge_diff;
+     
+
+
+
+
+     % reduced gear, gear flank
+    [ng,mg]=size(gear.X);% 318x7126
+    regear.X=gear.X(:,round(mg/2-mg/8):round(mg/2+mg/8));
+    regear.Y=gear.Y(:,round(mg/2-mg/8):round(mg/2+mg/8));
+    regear.Z=gear.Z(:,round(mg/2-mg/8):round(mg/2+mg/8));% reduce 1/4 matrix size
+
+%      %% force , ucg and M in one rot
+    [F,s,dA,edge]=cal_chip_profile_incline_seperate_edge_iso(XW_aft,XW_bef,indexin,indexout,gear,cutter,edge,machineset,simu,F,dA);
+    % fill the no cut period
+    nocutin=nan(0.2*pi/cutter.meshresotheta-length(F.tcin),1);
+    nocutout=nan(0.2*pi/cutter.meshresotheta-length(F.tcout),1);
+    % cat in all matrix, consider in time series
+    F.tcinall=cat(1,F.tcinall,[F.tcin;nocutin]);
+    F.fcinall=cat(1,F.fcinall,[F.fcin;nocutin]);
+    F.rcinall=cat(1,F.rcinall,[F.rcin;nocutin]);
+    F.tcoutall=cat(1,F.tcoutall,[F.tcout;nocutout]);
+    F.fcoutall=cat(1,F.fcoutall,[F.fcout;nocutout]);
+    F.rcoutall=cat(1,F.rcoutall,[F.rcout;nocutout]);
+    % cat contact area
+    dA.intotal=cat(1,dA.intotal,[dA.int;nocutin]);
+    dA.outtotal=cat(1,dA.outtotal,[dA.outt;nocutout]);
+
+% % % plot angles
+% % figure
+% % surf(edge.rakeangle);shading interp;axis equal
+% % colormap(jet)
+% % clim([-2,2])
+% 
+% 
+%     % % plot
+%     % figure
+%     % hold on
+%     % plot(simu.timeforce(1:end/2),F.tcin,'b-');
+%     % plot(simu.timeforce(1:end/2),F.fcin,'r-');
+%     % plot(simu.timeforce(1:end/2),F.rcin,'k-');
+%     % plot(simu.timeforce(end/2+1:end),F.tcout,'b-');
+%     % plot(simu.timeforce(end/2+1:end),F.fcout,'r-');
+%     % plot(simu.timeforce(end/2:end),F.rcout,'k-');
+%     % 
+%     % hold off
+%     % % legend('Ftc','Ffc','Frc')
+%     % ylabel('Cutting force (N)')
+%     % xlabel('Time (s)')
+% 
+% 
+%      % tool-chip interface
+%      [~]=cal_tool_chip_interface(edge,s,iroll);
+%      % san, tu, t, one moment of s
+%      % cal_tool_chip_interface;
+% 
+% 
+% 
+% 
+% 
+%     % % plot to see the overview
+%     % figure(2)
+%     % % surf(gear.X,gear.Y,gear.Z);shading interp;
+%     % surf(regear.X,regear.Y,regear.Z);shading interp;axis equal
+%     % % plot3(regear.X,regear.Y,regear.Z,'g.')
+%     % 
+%     % hold on;
+%     % plot3(edge.intersect(:,:,1),edge.intersect(:,:,2),edge.intersect(:,:,3),'k.')
+%     % plot3(s.aft(:,:,1),s.aft(:,:,2),s.aft(:,:,3),'r.')
+%     % plot3(s.bef(:,:,1),s.bef(:,:,2),s.bef(:,:,3),'b.')
+%     % axis equal
+%     % view([90,45])
+%     % legend('Gear flank','Cutting edge','nth pass cut','(n-1)th pass cut')
+%     % 
+%     % % % temperature
+%     % % cal_worktemp(s,gear);% s=ucg=heat source, gear=3d surface space
+% 
+% 
+%     % % plot cutter gear
+%     % figure(2);cla
+%     % % surf(cutter.X,cutter.Y,cutter.Z,'EdgeColor','none','FaceColor','r','FaceAlpha',0.5);
+%     % hold on
+%     % surf(regear.X,regear.Y,regear.Z,'EdgeColor','none','facecolor',[0.5,0.5,0.5])
+%     % % surf(gear.X,gear.Y,gear.Z,'edgecolor','none');shading interp
+%     % % surf(cutter.X(1:end/2,:),cutter.Y(1:end/2,:),cutter.Z(1:end/2,:),'facecolor','b','facealpha',0.2,'edgecolor','none')
+%     % % surf(cutter.X(end/2+1:end,:),cutter.Y(end/2+1:end,:),cutter.Z(end/2+1:end,:),'facecolor','b','facealpha',0.2,'edgecolor','none')
+% 
+%     % %% plot ucg
+%     % C=DX;% chip thickness
+%     % hold on
+%     % % surf(regear.X,regear.Y,regear.Z,'FaceColor',[0.8,0.8,0.8],'EdgeColor','none')
+%     % % contour3(regear.X,regear.Y,regear.Z,20,'k')
+%     % surf(cutter.X,cutter.Y,cutter.Z)
+%     % surf(XW_aft,gear.aY,gear.aZ,C,'EdgeColor','none','FaceColor','m','FaceAlpha',0.5);
+%     % % clim([0 max(max(C))])
+%     % % colormap jet;colorbar
+%     % % legend('Gear flank','UCG')
+%     % xlabel('x [mm]');ylabel('y [mm]');zlabel('z [mm]');
+%     % % view([90 45]);
+%     % axis equal;
+%     % hold off;
+%     % grid minor
+%     % % ax = gca;
+%     % % ax.MinorGridLineStyle = '-';  % 实线
+%     % % ax.MinorGridAlpha = 1;        % 不透明（可选）
+%     % % ax.MinorGridColor = [0.5 0.5 0.5];
+%     % pause(.5)
+% 
+%     % %plot ucg on a 2d plane
+%     % [n,m]=size(DX);
+%     % [chessx,chessy]=meshgrid(1:m,1:n);
+%     % figure
+%     % surf(chessx,chessy,DX,'EdgeColor','none','FaceColor','m')
+%     % axis equal
+%     % view(2)
+% % 
+%     % % plot ucg video
+%     % FigH=figure;
+%     % surf(regear.X,regear.Y,regear.Z,'FaceColor',[0.5,0.5,0.5],'EdgeColor','none')
+%     % colormap jet
+%     % colorbar
+%     % hold on
+%     % C=DX;% chip thickness
+%     % surf(XW_aft,gear.aY,gear.aZ,C*10^3,'EdgeColor','none');
+%     % % clim([0 max(max(C))])
+%     % clim([0 280]);% um
+%     % colormap jet;colorbar
+%     % grid minor
+%     % view(90,45)
+%     % xlabel('X');
+%     % ylabel('Y');
+%     % zlabel('Z');
+%     % legend('Gear flank','UCG','location','south')
+%     % % axis tight manual
+%     % axis equal
+%     % set(gca,'xticklabel',[],'yticklabel',[],'zticklabel',[],'fontsize',12);
+%     % % savefig
+%     % FilePre = sprintf('%s-%d', 'ucg', iroll);
+%     % print(FigH, fullfile(FileDir, [FilePre '.png']), '-r300', '-dpng')
+%     % img=imread(fullfile(FileDir, [FilePre '.png']));
+%     % writeVideo(v,img)
+
+
+
+
+     % return to gear cut position  
+     [gear.X,gear.Y,gear.Z]=mrotz(gear.X,gear.Y,gear.Z,rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_aft,gear.aY,gear.aZ]=mrotz(XW_aft,gear.aY,gear.aZ,rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_bef,gear.cY,gear.cZ]=mrotz(XW_bef,gear.cY,gear.cZ,rad2deg(cradle.gearcutterrela(iroll,1)));
+     [DX,gear.bY,gear.bZ]=mrotz(DX,gear.bY,gear.bZ,rad2deg(cradle.gearcutterrela(iroll,1)));
+     [cutter.X,cutter.Y,cutter.Z]=mrotz(cutter.X,cutter.Y,cutter.Z,rad2deg(cradle.gearcutterrela(iroll,1)));
+     [cutter_center(1),cutter_center(2),cutter_center(3)]=mrotz(cutter_center(1),...
+         cutter_center(2),cutter_center(3),rad2deg(cradle.gearcutterrela(iroll,1)));  
+
+
+     % reverse cutter back (disable to see finished position)     
+    [cutter.X,cutter.Y,cutter.Z]=mrotvector2(cutter.X,cutter.Y,cutter.Z,cradle.centerpoint, ...
+                                            -1*rad2deg(cradle.gearcutterrela(iroll,2)), ...
+                                            cradle.vector);
+
+    [cutter_center(1),cutter_center(2),cutter_center(3)]=mrotvector2(cutter_center(1),cutter_center(2),cutter_center(3),cradle.centerpoint,...
+        -rad2deg(cradle.gearcutterrela(iroll,2)),cradle.vector);
+
+     % reverse gear back  (disable to see finished position)
+     [gear.X,gear.Y,gear.Z]=mrotz(gear.X,gear.Y,gear.Z,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_aft,gear.aY,gear.aZ]=mrotz(XW_aft,gear.aY,gear.aZ,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [XW_bef,gear.cY,gear.cZ]=mrotz(XW_bef,gear.cY,gear.cZ,-rad2deg(cradle.gearcutterrela(iroll,1)));
+     [DX,gear.bY,gear.bZ]=mrotz(DX,gear.bY,gear.bZ,-rad2deg(cradle.gearcutterrela(iroll,1))); 
+
+
+     % 
+     % XW_aft(isinf(XW_aft) | isnan(XW_aft)) = [];
+     % DX(isinf(DX) | isnan(DX)) = [];
+         % draw for confirm, cutter movement, ucg
+
+% end
+% close(v);
+% disp(['Video saved as ', videoname]);
+% 
+% %% visualize
+% % load('convexforce-aniso.mat')
+% % load('concaveforce-aniso.mat')
+% % load('concaveforce-iso.mat')
+% load('convexforce-iso.mat')
+% % load('05000-05004-0418-concaveforce.mat')
+% % load('05000-05004-0418-convexforce.mat')
+% % load('05000-05004-0418-concaveforce-iso.mat')
+% % load('05000-05004-0418-convexforce-iso.mat')
+% 
+% total time
+simu.timeforcetotalinp=linspace(0,simu.timeres*iroll/cutterq.num,size(F.tcinall,1))';
+simu.timeforcetotaloutp=linspace(simu.timeout2in,simu.timeres*iroll/cutterq.num+simu.timeout2in,size(F.tcoutall,1))';
+% total gear rotation angle
+simu.gearrotateangleinp=linspace(0,cradle.gearcutterrela(end,1),size(F.tcinall,1))';
+simu.gearrotateangleoutp=linspace(work.degconvex/2,cradle.gearcutterrela(end,1)+work.degconvex/2,size(F.tcoutall,1))';
+
+% % replace nan with zero(if necessary)
+% dA.intotal(isnan(dA.intotal)) = 0;
+% dA.outtotal(isnan(dA.outtotal)) = 0;
+% plot force
+figure
+hold on
+plot(simu.gearrotateangleinp,dA.intotal,'b-');
+plot([simu.gearrotateangleoutp;simu.gearrotateangleoutp(end)+(simu.gearrotateangleoutp(2)-simu.gearrotateangleoutp(1))],...
+    [0;dA.outtotal],'r-');
+% plot(simu.timeforcetotaloutp,F.tcoutall,'r-')
+% plot(simu.timeforcetotalinp,F.tcinall,'b-')
+% xlabel('Time (s)')
+% plot(simu.gearrotateangleoutp,F.tcoutall,'r-')
+% plot(simu.gearrotateangleinp,F.tcinall,'b-')
+% xlabel('Angle (deg)')
+hold off
+pbaspect([3 1 1])
+set(gca,'fontsize',12)
+legend('Inner blade','Outter blade')
+box on
+xlabel('Gear rotation angle (rad)')
+ylabel('Contact area (mm^2)')
+set(gca,'fontsize',14,'LineWidth',1.0)
+xlim([0,0.314])
+% ylabel('Ftc (N)')
+% 
+% length(simu.timeforcetotalinp)
+% length(simu.timeforcetotaloutp)
+% save csv
+maxlen = max(length(simu.timeforcetotalinp), length(simu.timeforcetotaloutp));
+pad = @(x) [x; zeros(maxlen - length(x), 1)];
+
+T_forceconvex = table( ...
+    pad(simu.timeforcetotalinp), pad(F.tcinall), pad(F.fcinall), pad(F.rcinall), ...
+    pad(simu.timeforcetotaloutp), pad(F.tcoutall), pad(F.fcoutall), pad(F.rcoutall),...
+    'VariableNames', {'Time1', 'TangentialForceIn', 'FeedForceIn', 'RadialForceIn',...
+    'Time2', 'TangentialForceOut', 'FeedForceOut', 'RadialForceOut'});
+writetable(T_forceconvex,'force_convex_150x2.0_iso.csv'); 
+
+%  size(F.tcinall)
+% 
+% % plot contact area
+% figure
+% hold on
+% % plot([0;simu.gearrotateangleinp],[0;dA.intotal(1:end-size(dA.int,1),1)],'b-')
+% % plot([work.degconvex/2;work.degconvex/2+simu.gearrotateangleoutp],[0;dA.outtotal(1:size(dA.intotal,1)-size(dA.int,1),1)],'r-')
+% % plot([simu.timeforcetotalinp;0],[0;dA.intotal],'b-')
+% % plot([simu.timeforcetotaloutp;0],[0;dA.outtotal],'r-')
+% plot(dA.intotal,'b-')
+% plot(dA.outtotal,'r-')
+% hold off
+% % xlim([0, 0.3])
+% % xlabel('Time (s)');
+% xlabel('Gear rotation angle (rad)');
+% ylabel('Contact area (mm^2)')
+% pbaspect([1 0.4 1])
+% set(gca,'fontsize',14,'LineWidth',1.5)
+% legend('Inner blade','Outter blade')
+% 
+% 
+%     % % 应力分布
+%     % % normal stress
+%     % figure(12)
+%     % surf(sqrt((cP(:,3*(1:Ntt)-2)).^2+(cP(:,3*(1:Ntt)-1)).^2), cP(:,3*(1:Ntt)),Pn);hold on;
+%     % plot(sqrt(cs(:,1).^2+cs(:,2).^2),cs(:,3),'k-');hold off
+%     % shading interp;axis equal;view(2);box on;
+%     % hcb = colorbar;
+%     % % clbar=get(hcb,'Limits');
+%     % % set(hcb,'Ticks',[round(linspace(clbar(1),clbar(2),10))]);
+%     % % hcb.Limits=[600,2500];
+%     % hcb.Title.String='Unit (Mpa)';
+%     % title('Normal stress at the rake face')
+%     % % shear stress
+%     % figure(13)
+%     % surf(sqrt((cP(:,3*(1:Ntt)-2)).^2+(cP(:,3*(1:Ntt)-1)).^2), cP(:,3*(1:Ntt)),taun);hold on;
+%     % plot(sqrt(ctc_sec(:,m/3-3).^2+ctc_sec(:,m/3-2).^2),ctc_sec(:,m/3-1),'k-');hold off
+%     % shading interp;axis equal;view(2);box on;
+%     % hcb = colorbar;
+%     % hcb.Title.String='Unit (Mpa)';
+%     % title('Shear stress at the rake face')
+%     % % friction heat flux
+%     % figure(14)
+%     % surf(sqrt((cP(:,3*(1:Ntt)-2)).^2+(cP(:,3*(1:Ntt)-1)).^2), cP(:,3*(1:Ntt)),qf);hold on;
+%     % plot(sqrt(ctc_sec(:,m/3-3).^2+ctc_sec(:,m/3-2).^2),ctc_sec(:,m/3-1),'k-');hold off
+%     % shading interp;axis equal;view(2);box on;
+%     % hcb = colorbar;
+%     % hcb.Title.String='Unit (W/mm2)';
+%     % title('Frictional heat flux at the rake face')
+% 
+% 
+% 
+% 
+% %     % revser cutter to flat, block if not necessary
+% %     [cutter.X,cutter.Y,cutter.Z]=mroty(cutter.X,cutter.Y,cutter.Z,-90-rad2deg(machineset.machinerootangle));
+% %     [cutter_center(1),cutter_center(2),cutter_center(3)]=mroty(cutter_center(1),cutter_center(2),cutter_center(3),-90-rad2deg(machineset.machinerootangle));
+% %     [XW_aft,gear.aY,gear.aZ]=mroty(XW_aft,gear.aY,gear.aZ,-90-rad2deg(machineset.machinerootangle));
+% %     % bef
+% %     [XW_bef,gear.cY,gear.cZ]=mroty(XW_bef,gear.cY,gear.cZ,-90-rad2deg(machineset.machinerootangle));
+% % %     [DX,gear.bY,gear.bZ]=mroty(DX,gear.bY,gear.bZ,-90-rad2deg(machineset.machinerootangle));
+% 
+% % % plot ucg  
+% %     if i==6
+% %     figure(6)
+% % %     contour3(cutter.X,cutter.Y,cutter.Z,20); hold on
+% % %     plot3(cutter_center(1),cutter_center(2),cutter_center(3),'or')
+% %     surf(XW_aft,gear.aY,gear.aZ);
+% %     hold on
+% %     surf(XW_bef,gear.cY,gear.cZ);
+% %     axis equal;view(90,50);grid on
+% %     xlabel('x'),ylabel('y');zlabel('z');hold off% figure(3);
+% %     end
+% 
+% % end   
+% % [gear.X,gear.Y,gear.Z]=mrotz(gear.X,gear.Y,gear.Z,sum(-rad2deg(cradle.gearcutterrela(1:i,1))));
+% % [XW_aft,gear.aY,gear.aZ]=mrotz(XW_aft,gear.aY,gear.aZ,-sum(rad2deg(cradle.gearcutterrela(1:i,1))));
+% % [XW_bef,gear.cY,gear.cZ]=mrotz(XW_bef,gear.cY,gear.cZ,-sum(rad2deg(cradle.gearcutterrela(1:i,1))));
+% % 
+% % 
+% % % surf(gear.X,gear.Y,gear.Z,'facecolor',[0.5,0.5,0.5]);
+% % % contour3(gear.X,gear.Y,gear.Z,20,'k')
+% % % surf(XW_aft,gear.aY,gear.aZ,'facecolor','b')
+% % %% plot ucg
+% % C=DX;% chip thickness
+% % surf(XW_aft,gear.aY,gear.aZ,C);shading interp
+% % caxis([0 max(max(C))])
+% % colormap jet;colorbar
+% % % plot3(cradle.centerpoint(1),cradle.centerpoint(2),cradle.centerpoint(3),'or','displayname','Cradle center');
+% % % legend('Cutting tool','Work gear','Cradle center')
+% % xlabel('x [mm]');ylabel('y [mm]');zlabel('z [mm]');
+% % % zlim([-25,32])
+% % % xlim([0,65])
+% % % xlim([10,40])
+% % grid on
+% % set(gca,'XMinorTick','on')
+% % grid minor
+% % % legend('Tool surface','Tool points','Cutting direction','Gear flank','Remove region')
+% % % view(160,30)
+% % view(90,45)
+% % axis equal

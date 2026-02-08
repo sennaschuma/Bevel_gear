@@ -1,0 +1,2 @@
+counter_z=0
+save FindZ_counter counter_z
